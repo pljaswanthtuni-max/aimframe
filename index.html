@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101318">
+  <meta name="description" content="AIMFRAME — a free AI photography framing coach.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <title>AIMFRAME — AI Camera Coach</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <style>
+    :root{color-scheme:dark;--bg:#0d1117;--panel:#171d26;--muted:#9ca8b8;--lime:#c8ff61;--line:#2b3441}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f4f6f8;font:15px system-ui,-apple-system,Segoe UI,sans-serif}
+    .app{max-width:760px;margin:auto;min-height:100dvh;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
+    header{display:flex;align-items:center;justify-content:space-between;padding:18px 2px}
+    .brand{font-weight:900;letter-spacing:2px;font-size:19px}.brand span{color:var(--lime)}.tag{font-size:11px;color:var(--muted);letter-spacing:1px}
+    .stage{position:relative;width:100%;aspect-ratio:3/4;max-height:68dvh;background:#05070a;border-radius:22px;overflow:hidden;border:1px solid var(--line)}
+    video,canvas.overlay{position:absolute;width:100%;height:100%;inset:0;object-fit:cover}
+    canvas.overlay{pointer-events:none}
+    .placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--muted);padding:30px}
+    .placeholder .cam{font-size:48px;margin-bottom:12px}
+    .top-pill{position:absolute;top:12px;left:12px;background:#080b10c9;border:1px solid #ffffff25;padding:7px 11px;border-radius:30px;font-size:11px;z-index:2}
+    .live-dot{display:inline-block;width:7px;height:7px;background:#ff5d67;border-radius:50%;margin-right:6px}
+    .coach{margin-top:14px;background:linear-gradient(135deg,#202a32,#171d26);border:1px solid var(--line);border-radius:18px;padding:16px}
+    .coach small{color:var(--muted);letter-spacing:1.4px;font-size:10px;font-weight:800}
+    .advice{font-size:21px;font-weight:800;margin:7px 0 4px;line-height:1.2}.detail{color:var(--muted);font-size:13px}
+    .row{display:flex;gap:10px;margin-top:14px}.btn{border:0;border-radius:14px;padding:14px 16px;font-weight:800;font-size:14px;cursor:pointer}
+    .primary{background:var(--lime);color:#10150b;flex:1}.secondary{background:#252e39;color:#fff;border:1px solid var(--line)}
+    .tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.chip{background:#1b222c;border:1px solid var(--line);border-radius:30px;padding:9px 12px;color:#d9e0e8;font-size:12px}
+    .chip.active{border-color:var(--lime);color:var(--lime)}
+    .status{font-size:12px;color:var(--muted);margin:12px 2px;min-height:18px}
+    .foot{color:#788596;font-size:11px;line-height:1.5;padding:14px 2px 24px}
+    .hidden{display:none!important}
+    @media(min-width:600px){.app{padding-left:24px;padding-right:24px}.stage{aspect-ratio:16/11;max-height:none}.coach{padding:20px}}
+  </style>
+</head>
+<body>
+<div class="app">
+  <header><div><div class="brand">AIM<span>FRAME</span></div><div class="tag">YOUR POCKET PHOTOGRAPHY COACH</div></div><div class="tag">FREE · BETA</div></header>
+  <main>
+    <section class="stage" id="stage">
+      <video id="video" autoplay playsinline muted class="hidden"></video>
+      <canvas id="overlay" class="overlay"></canvas>
+      <div class="placeholder" id="placeholder"><div><div class="cam">◎</div><b>Your camera, better composed.</b><p>Start the camera to get live framing tips.</p></div></div>
+      <div class="top-pill hidden" id="livePill"><span class="live-dot"></span>LIVE COACH</div>
+    </section>
+    <section class="coach">
+      <small>FRAMING COACH</small>
+      <div class="advice" id="advice">Ready when you are.</div>
+      <div class="detail" id="detail">Start the camera. AIMFRAME will look for a subject and suggest how to frame it.</div>
+    </section>
+    <div class="row">
+      <button class="btn primary" id="start">Start camera</button>
+      <button class="btn secondary" id="flip" title="Switch camera">↻</button>
+    </div>
+    <div class="tools">
+      <button class="chip active" data-guide="thirds">Rule of thirds</button>
+      <button class="chip" data-guide="center">Center cross</button>
+      <button class="chip" data-guide="clean">Clean view</button>
+    </div>
+    <div class="status" id="status">AI model loads when you start. Internet is needed the first time.</div>
+    <div class="foot">AIMFRAME uses your camera only while this page is open. Object detection runs in your browser after the AI model loads; no photo is uploaded by this app. AI suggestions are guidance, not a guarantee of a perfect photograph. Camera access requires HTTPS (or localhost).</div>
+  </main>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+const video=document.getElementById('video'), canvas=document.getElementById('overlay'), ctx=canvas.getContext('2d');
+const startBtn=document.getElementById('start'), flipBtn=document.getElementById('flip');
+const advice=document.getElementById('advice'), detail=document.getElementById('detail'), statusEl=document.getElementById('status');
+const placeholder=document.getElementById('placeholder'), livePill=document.getElementById('livePill');
+let stream=null, model=null, facing='environment', running=false, guide='thirds', busy=false, lastPredictions=[];
+const guides=[...document.querySelectorAll('[data-guide]')];
+guides.forEach(b=>b.addEventListener('click',()=>{guide=b.dataset.guide;guides.forEach(x=>x.classList.toggle('active',x===b));draw(lastPredictions)}));
+function sizeCanvas(){const r=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;canvas.width=Math.round(r.width*dpr);canvas.height=Math.round(r.height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);draw(lastPredictions)}
+window.addEventListener('resize',sizeCanvas);
+function draw(preds=[]){
+ const w=canvas.clientWidth,h=canvas.clientHeight;ctx.clearRect(0,0,w,h);if(guide==='clean')return;
+ ctx.strokeStyle='rgba(255,255,255,.56)';ctx.lineWidth=1;
+ if(guide==='thirds'){for(let i=1;i<=2;i++){ctx.beginPath();ctx.moveTo(w*i/3,0);ctx.lineTo(w*i/3,h);ctx.stroke();ctx.beginPath();ctx.moveTo(0,h*i/3);ctx.lineTo(w,h*i/3);ctx.stroke()}}
+ else{ctx.beginPath();ctx.moveTo(w/2-15,h/2);ctx.lineTo(w/2+15,h/2);ctx.moveTo(w/2,h/2-15);ctx.lineTo(w/2,h/2+15);ctx.stroke()}
+ if(video.videoWidth&&video.videoHeight){
+   const vw=video.videoWidth,vh=video.videoHeight,scale=Math.max(w/vw,h/vh),ox=(w-vw*scale)/2,oy=(h-vh*scale)/2;
+   preds.forEach(p=>{const [x,y,bw,bh]=p.bbox;const X=x*scale+ox,Y=y*scale+oy,W=bw*scale,H=bh*scale;
+     ctx.strokeStyle='#c8ff61';ctx.lineWidth=2.5;ctx.strokeRect(X,Y,W,H);
+     ctx.fillStyle='#c8ff61';ctx.font='bold 12px system-ui';const label=p.class+' '+Math.round(p.score*100)+'%';const tw=ctx.measureText(label).width+12;
+     ctx.fillRect(X,Math.max(0,Y-23),tw,21);ctx.fillStyle='#10150b';ctx.fillText(label,X+6,Math.max(14,Y-8));
+   });
+ }
+}
+function setTip(title,sub){advice.textContent=title;detail.textContent=sub}
+function coach(preds){
+ if(!preds.length){setTip('Slowly scan your scene.','No familiar object detected yet. Keep the subject visible, use the grid, and try a steadier angle. For landscapes or buildings, use the horizon and vertical lines as guides.');return}
+ const p=preds[0],[x,y,w,h]=p.bbox,cx=x+w/2,cy=y+h/2,fx=cx/video.videoWidth,fy=cy/video.videoHeight,area=(w*h)/(video.videoWidth*video.videoHeight);
+ let move='';
+ if(fx<.38)move='Pan a little right';
+ else if(fx>.62)move='Pan a little left';
+ else if(fy<.34)move='Tilt slightly down';
+ else if(fy>.68)move='Tilt slightly up';
+ else move='Your subject is well placed';
+ let distance=area<.09?'Move a little closer':area>.62?'Step back slightly':'Good subject distance';
+ let composition=(fx>.30&&fx<.70)?'Try placing the subject on a vertical grid line for a more dynamic photo.':'Keep some breathing room in front of the subject.';
+ setTip(move+'. '+distance+'.',`Detected: ${p.class} (${Math.round(p.score*100)}% confidence). ${composition}`);
+}
+async function loadModel(){
+ if(model)return model;
+ statusEl.textContent='Loading AI camera model… first launch needs internet.';
+ model=await cocoSsd.load({base:'lite_mobilenet_v2'});statusEl.textContent='AI ready. Object detection runs on this device.';return model;
+}
+async function tick(){
+ if(!running||busy)return;busy=true;
+ try{
+   if(model&&video.readyState>=2){
+     const preds=await model.detect(video,8,0.45);lastPredictions=preds.sort((a,b)=>b.score-a.score);coach(lastPredictions);draw(lastPredictions);
+   }
+ }catch(e){statusEl.textContent='AI detection paused: '+e.message}
+ busy=false;if(running)setTimeout(tick,450);
+}
+async function openCamera(){
+ try{
+   if(stream)stream.getTracks().forEach(t=>t.stop());
+   stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}}});
+   video.srcObject=stream;await video.play();video.classList.remove('hidden');placeholder.classList.add('hidden');livePill.classList.remove('hidden');
+   sizeCanvas();await loadModel();running=true;startBtn.textContent='Stop camera';setTip('Camera ready. Find your frame.','Point at a person, object or scene. AIMFRAME will offer live suggestions.');tick();
+ }catch(e){setTip('Camera could not start.','Allow camera permission and open AIMFRAME from an HTTPS website. '+e.message);statusEl.textContent='Camera error.'}
+}
+startBtn.addEventListener('click',async()=>{
+ if(running){running=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;video.classList.add('hidden');placeholder.classList.remove('hidden');livePill.classList.add('hidden');startBtn.textContent='Start camera';ctx.clearRect(0,0,canvas.width,canvas.height);setTip('Camera paused.','Start again whenever you are ready.')}
+ else await openCamera();
+});
+flipBtn.addEventListener('click',async()=>{if(!running)return;facing=facing==='environment'?'user':'environment';await openCamera()});
+if('serviceWorker'in navigator && location.protocol.startsWith('http'))window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+</script>
+</body></html>
